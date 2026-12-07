@@ -5,7 +5,6 @@
 // (no spinner on a wall display), then TvBoard subscribes for live updates.
 import { Metadata } from "next";
 import { redirect } from "next/navigation";
-import QRCode from "qrcode-svg";
 
 import {
   decodeCodeParam,
@@ -13,13 +12,12 @@ import {
   normalizeBoardCode,
 } from "@/lib/board";
 import { getBoardByCode } from "@/lib/gcp/board";
+import { fanQrSvg } from "@/lib/qr";
 import BoardNotFound from "./BoardNotFound";
 import SoundHost from "./SoundHost";
 import TvBoard from "./TvBoard";
 
 export const dynamic = "force-dynamic";
-
-const SITE = "https://www.tellmewhat2play.com";
 
 interface TvPageProps {
   params: { code: string };
@@ -74,22 +72,10 @@ const TvBoardPage = async ({ params, searchParams }: TvPageProps) => {
   const board = await getBoardByCode(code);
   if (!board) return <BoardNotFound entered={displayCode} />;
 
-  // Generated here rather than fetched from a QR image service: the code is
-  // the one thing on this screen that has to work, and a gig is no place to
-  // discover a third party is down. svg-viewbox scales to whatever box the
-  // layout gives it.
-  const qrSvg = new QRCode({
-    content: `${SITE}/go`,
-    padding: 1,
-    width: 512,
-    height: 512,
-    color: "#06062a",
-    background: "#ffffff",
-    ecl: "M",
-    join: true,
-    container: "svg-viewbox",
-    xmlDeclaration: false,
-  }).svg();
+  // THE CODE'S OWN FAN SETLIST, not the app store -- see lib/qr.ts for why
+  // that changed. Safe to build unconditionally here: both refusals above
+  // have already returned, so `code` is a real board's code.
+  const qrSvg = fanQrSvg(code);
 
   // SoundHost owns the audio context. On this route the board never remounts,
   // so the wrapper changes nothing a venue can see — it is here so that ONE

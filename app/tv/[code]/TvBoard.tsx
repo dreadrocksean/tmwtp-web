@@ -111,8 +111,10 @@ const CONFETTI_TOTAL_MS = (CONFETTI_FALL_S * 2 + 0.4) * 1000;
 
 // Celebrations stay clear of the right-hand panel. The QR is the whole point
 // of the screen, and a scan that fails because a confetti square or an emoji
-// was sitting on the code costs an install at the exact moment someone
-// decided to get the app.
+// was sitting on the code costs a JOIN at the exact moment somebody decided
+// to take part -- the code now opens that act's own fan setlist rather than a
+// store listing (lib/qr.ts), so what a blocked scan loses is a vote tonight,
+// not a download some other day.
 const CELEBRATION_MAX_LEFT = 66;
 
 // Below this many votes on the leader, the board shows the race but not the
@@ -1259,8 +1261,9 @@ const TvBoard: React.FC<TvBoardProps> = ({
              Vote positions are irrelevant for the next minute, but the join
              QR on the right is more important than it has ever been — a game
              is the one thing on this board that makes somebody who is not
-             playing want the app. Blurring it out behind a takeover would
-             throw away the moment it exists to create. */
+             playing want in, and the code now takes them straight into the
+             round rather than to a store. Blurring it out behind a takeover
+             would throw away the moment it exists to create. */
           <div className="mt-[1.6vw] flex min-h-0 flex-1 flex-col justify-center">
             <p className="text-[clamp(0.7rem,1.3vw,1.75rem)] font-bold uppercase leading-none tracking-[0.3em] text-lime">
               🎵 {GAME_LABEL[game.type] ?? "Game"}
@@ -1448,7 +1451,14 @@ const TvBoard: React.FC<TvBoardProps> = ({
               <p className="mt-[1.2vw] text-[clamp(0.85rem,1.8vw,2.4rem)] leading-tight text-cyan">
                 {board.live
                   ? "Scan the code, request a song, and watch the room vote it up."
-                  : "Get the app and catch the next one."}
+                  : /* NOT "get the app" any more. The QR two feet to the
+                       right of this line stopped being a store link (lib/qr.ts)
+                       -- it opens this act's setlist -- so telling the room to
+                       download something is the one instruction the code on
+                       screen will not carry out. Off air the setlist is still
+                       worth landing on: it is their songs, and it is where the
+                       app offers itself. */
+                    "Scan the code — see the songs, and catch the next show."}
               </p>
 
               {/* Before the first vote there is nothing to rank, so the space

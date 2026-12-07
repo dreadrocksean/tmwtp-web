@@ -14,6 +14,32 @@ const nextConfig = {
   // Dynamic (SSR) mode — runs on Vercel; artist pages render per-request with live data.
   reactStrictMode: true,
 
+  // qrcode-svg IN THE BROWSER, for the stage board only.
+  //
+  // The stage wall builds its QR client-side, because the code it points at
+  // changes when the host swaps acts and the swap happens without a
+  // navigation (app/tv/stage/[slug]/StageBoard.tsx). That puts qrcode-svg in
+  // a client bundle, and webpack then cannot resolve the `fs` it names.
+  //
+  // THE REQUIRE IS UNREACHABLE HERE. It is not a top-level import: it sits
+  // inside the library's `save(file, callback)` method
+  // (node_modules/qrcode-svg/lib/qrcode.js:413), which writes an SVG to disk.
+  // Nothing in this repo calls save() — we only ever call svg(), which
+  // returns a string — so the branch holding that require never executes in
+  // any bundle, server or client. Telling webpack so turns a warning on every
+  // build into a stated fact.
+  //
+  // What would invalidate this: calling save() anywhere, or a qrcode-svg
+  // upgrade that moves the require to module scope. Either one makes the
+  // library genuinely need a filesystem, and `false` would then hand it
+  // nothing at runtime instead of failing at build time.
+  webpack: (config, { isServer }) => {
+    if (!isServer) {
+      config.resolve.fallback = { ...config.resolve.fallback, fs: false };
+    }
+    return config;
+  },
+
   // tv.tellmewhat2play.com/ABC-123 serves the board that lives at /tv/ABC-123
   // on the main host.
   //

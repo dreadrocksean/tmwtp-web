@@ -26,11 +26,12 @@
 // it keeps that correctness from depending on anyone remembering to re-prime
 // the next ref somebody adds to that file.
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { doc, onSnapshot } from "firebase/firestore";
 
 import { db } from "@/lib/gcp/client";
 import { Board, formatBoardCode, normalizeBoardCode, toBoard } from "@/lib/board";
+import { fanQrSvg } from "@/lib/qr";
 import { STAGE_COLLECTION, toStagePointer } from "@/lib/stage";
 import type { StageTarget } from "@/lib/gcp/stage";
 import TvBoard from "../../[code]/TvBoard";
@@ -41,14 +42,12 @@ interface StageBoardProps {
   // Resolved on the server so the first frame is already the right act.
   initialTarget: StageTarget | null;
   initialBoard: Board | null;
-  qrSvg: string;
 }
 
 export const StageBoard: React.FC<StageBoardProps> = ({
   slug,
   initialTarget,
   initialBoard,
-  qrSvg,
 }) => {
   const [artistId, setArtistId] = useState<string | null>(
     initialTarget?.artistId ?? null
@@ -167,6 +166,21 @@ export const StageBoard: React.FC<StageBoardProps> = ({
     );
     return unsub;
   }, [code]);
+
+  // THE QR FOLLOWS THE HOST'S PICK.
+  //
+  // Built here rather than on the server because it now carries the act's own
+  // fan setlist (lib/qr.ts) instead of one store link for everybody, and the
+  // act on this wall changes without a navigation -- a server-rendered SVG
+  // would be the previous act's code from the first changeover onward, which
+  // is worse than the store link it replaced: it would send the room to
+  // somebody else's setlist.
+  //
+  // Memoised on the code, so a swap rebuilds it and nothing else does. `code`
+  // is non-null by the time TvBoard renders, guarded by the early return
+  // directly below; the empty string here is never rendered and only keeps
+  // the hook unconditional, which is the rule hooks have.
+  const qrSvg = useMemo(() => (code ? fanQrSvg(code) : ""), [code]);
 
   // NO ACT SELECTED is a normal state, not a fault — it is where this screen
   // sits before the first act of the night. Deliberately quiet: a venue

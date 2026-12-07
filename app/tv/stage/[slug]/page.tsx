@@ -1,5 +1,4 @@
 import { Metadata } from "next";
-import QRCode from "qrcode-svg";
 
 import { getStageTarget } from "@/lib/gcp/stage";
 import { getBoardByCode } from "@/lib/gcp/board";
@@ -8,8 +7,6 @@ import SoundHost from "../../[code]/SoundHost";
 import StageBoard from "./StageBoard";
 
 export const dynamic = "force-dynamic";
-
-const SITE = "https://www.tellmewhat2play.com";
 
 interface StagePageProps {
   params: { slug: string };
@@ -43,32 +40,21 @@ const StagePage = async ({ params }: StagePageProps) => {
   const target = slug ? await getStageTarget(slug) : null;
   const board = target ? await getBoardByCode(target.code) : null;
 
-  // The QR is the SAME on every board — it carries no code, only
-  // tellmewhat2play.com/go, which sniffs the UA and sends the phone to the
-  // right store. So it is generated once here and survives every swap, which
-  // is also why "scan the screen to join the new act" was never a thing this
-  // can offer: scanning only ever opens the store.
-  const qrSvg = new QRCode({
-    content: `${SITE}/go`,
-    padding: 1,
-    width: 512,
-    height: 512,
-    color: "#06062a",
-    background: "#ffffff",
-    ecl: "M",
-    join: true,
-    container: "svg-viewbox",
-    xmlDeclaration: false,
-  }).svg();
-
+  // THE QR IS NO LONGER GENERATED HERE, and that is the point.
+  //
+  // It used to carry tellmewhat2play.com/go for every act -- a UA sniff that
+  // bounced the phone to a store -- so one SVG built once on the server
+  // survived every swap, and "scan the screen to join the act that is on it"
+  // was something this route could never offer.
+  //
+  // Now the code points at that act's own fan setlist (lib/qr.ts), so the QR
+  // changes when the host changes who is on the wall. A server-rendered one
+  // would go stale at the first changeover, because the swap happens in the
+  // browser without a navigation -- that is the whole design of this route.
+  // StageBoard builds it from the code it is already watching.
   return (
     <SoundHost>
-      <StageBoard
-        slug={slug}
-        initialTarget={target}
-        initialBoard={board}
-        qrSvg={qrSvg}
-      />
+      <StageBoard slug={slug} initialTarget={target} initialBoard={board} />
     </SoundHost>
   );
 };
