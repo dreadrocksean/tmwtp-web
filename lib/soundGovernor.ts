@@ -276,6 +276,12 @@ export type SoundBlockReason =
   | "budget"
   | "spent"
   | "when"
+  // Not a governor verdict at all: the audio context stopped running (a lid
+  // closed, a display slept) and the press was inaudible. It is in this union
+  // so the desk can SAY so -- a room that goes quiet should be explicable at
+  // the desk rather than looking broken, and "asleep" is the one reason the
+  // governor can never reach on its own.
+  | "asleep"
   | "voices";
 
 export type SoundDecision =

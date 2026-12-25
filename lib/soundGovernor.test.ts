@@ -524,7 +524,10 @@ describe('a bed press during that bed extends it', () => {
   const armBoard = async (
     fn: (
       board: ReturnType<typeof createSoundBoard>,
-      gains: FakeGain[]
+      gains: FakeGain[],
+      // The fake context itself, so a test can suspend it the way a closing
+      // lid does.
+      ctx?: { state: string; emit: (type: string) => void }
     ) => Promise<void>
   ) => {
     const gains: FakeGain[] = [];
@@ -538,10 +541,24 @@ describe('a bed press during that bed extends it', () => {
         getChannelData: () => data,
       };
     };
+    // A real AudioContext is an EventTarget, and the engine listens for
+    // `statechange` on it to notice a board that fell asleep mid-gig. The
+    // fake has to be one too, and the handler is kept so a test can drive a
+    // suspend.
+    const listeners: Record<string, Array<() => void>> = {};
     const context = {
       state: 'running',
       destination: {},
       currentTime: 0,
+      addEventListener(type: string, fn: () => void) {
+        (listeners[type] ??= []).push(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        listeners[type] = (listeners[type] ?? []).filter((f) => f !== fn);
+      },
+      emit(type: string) {
+        for (const fn of listeners[type] ?? []) fn();
+      },
       createGain() {
         const node = { gain: makeParam(), connect: () => undefined };
         gains.push(node);
@@ -583,7 +600,10 @@ describe('a bed press during that bed extends it', () => {
     try {
       const board = createSoundBoard();
       assert.equal(await board.unlock(), true, 'board failed to arm');
-      await fn(board, gains);
+      await fn(board, gains, context as unknown as {
+        state: string;
+        emit: (type: string) => void;
+      });
     } finally {
       g.AudioContext = saved.AudioContext;
       g.OfflineAudioContext = saved.OfflineAudioContext;
@@ -702,4 +722,82 @@ describe('a bed press during that bed extends it', () => {
       assert.equal(back[0], `ramp 1.0000@${TAIL_S.toFixed(3)}`);
     });
   });
+  // ── A BOARD THAT FELL ASLEEP ───────────────────────────────────────────
+  //
+  // Adrian, 2026-12-23: a laptop on the board page feeding the mixing desk,
+  // "it worked for a while then it didnt". The context had left "running" --
+  // a lid, a display sleep, a backgrounded tab -- and `ready` is a latch set
+  // once at arming, so every press after that returned TRUE from a board
+  // that made no sound. TvBoard believes that answer: it draws the heckler's
+  // name and the visual only for a play it was told succeeded, so the lie
+  // also put names on screen over silence.
+  describe('a suspended context', () => {
+    test('reports the drop instead of claiming a silent play', async () => {
+      await armBoard(async (board, _gains, ctx) => {
+        assert.equal(board.play('applause'), true, 'awake');
+        ctx!.state = 'suspended';
+        assert.equal(
+          board.play('cheers'),
+          false,
+          'a press against a frozen clock must not report success'
+        );
+        assert.equal(board.lastDecision()?.ok, false);
+        assert.equal(
+          (board.lastDecision() as { reason: string }).reason,
+          'asleep'
+        );
+      });
+    });
+
+    // The desk and the enable button both read this. A latch that still says
+    // "armed" is what made the failure invisible in the room.
+    test('stops calling itself ready', async () => {
+      await armBoard(async (board, _gains, ctx) => {
+        assert.equal(board.isReady(), true);
+        ctx!.state = 'suspended';
+        assert.equal(board.isReady(), false);
+      });
+    });
+
+    // A drop must not stamp a cooldown -- same rule as the voice cap. The
+    // room never heard it, so the next press, once awake, is still a first.
+    test('burns no cooldown on the way through', async () => {
+      await armBoard(async (board, _gains, ctx) => {
+        ctx!.state = 'suspended';
+        assert.equal(board.play('rain'), false, 'asleep');
+        ctx!.state = 'running';
+        assert.equal(
+          board.play('rain'),
+          true,
+          'the sleeping press must not have consumed the arrival'
+        );
+      });
+    });
+
+    test('asks for the context back by itself', async () => {
+      await armBoard(async (board, _gains, ctx) => {
+        let resumes = 0;
+        const c = ctx as unknown as { resume: () => Promise<void> };
+        const real = c.resume;
+        c.resume = async () => {
+          resumes += 1;
+          return real.call(c);
+        };
+        ctx!.state = 'suspended';
+        board.play('applause');
+        assert.ok(resumes >= 1, 'a silent press should try to wake the board');
+      });
+    });
+
+    test('tells the host, so the enable button can come back', async () => {
+      await armBoard(async (board, _gains, ctx) => {
+        const seen: boolean[] = [];
+        board.onStateChange((armed) => seen.push(armed));
+        ctx!.state = 'suspended';
+        ctx!.emit('statechange');
+        assert.deepEqual(seen, [false]);
+      });
+    });
+  });
+
 });

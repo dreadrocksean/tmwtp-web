@@ -81,6 +81,38 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
       }
     );
 
+    // ── KEEPING IT ARMED, not just getting it armed ────────────────────
+    //
+    // Adrian, 2026-12-23: a laptop on the board page feeding the mixing
+    // board, "it worked for a while then it didnt". The context had left
+    // "running" -- a lid, a display sleep, a backgrounded tab -- and nothing
+    // ever asked for it back, because the only two unlock() calls in this
+    // file are "on mount" and "when the button is pressed". The engine now
+    // heals itself where it can and reports when it cannot; these three are
+    // the prods for the cases where the browser wants a page-level event
+    // before it will resume.
+    const unsubscribe = sounds.onStateChange((armed) => {
+      if (mounted) setSoundReady(armed);
+    });
+    const rearm = () => {
+      if (document.visibilityState !== "visible") return;
+      sounds.unlock().then(
+        (ok) => {
+          if (mounted) setSoundReady(ok);
+        },
+        () => {
+          if (mounted) setSoundReady(false);
+        }
+      );
+    };
+    document.addEventListener("visibilitychange", rearm);
+    // Coming back from the bfcache runs no effect and fires no
+    // visibilitychange, and the context is suspended on the way in.
+    window.addEventListener("pageshow", rearm);
+    // The laptop case specifically: waking a display does not always change
+    // visibility, but the window does take focus again.
+    window.addEventListener("focus", rearm);
+
     // Hand the audio context back BEFORE the document goes away.
     //
     // React's cleanup does not reliably run on a reload, and a browser caps
@@ -93,6 +125,10 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
 
     return () => {
       window.removeEventListener("pagehide", release);
+      document.removeEventListener("visibilitychange", rearm);
+      window.removeEventListener("pageshow", rearm);
+      window.removeEventListener("focus", rearm);
+      unsubscribe();
       mounted = false;
       // Only surrender the ref if it still points at THIS board. React runs
       // this effect twice in development, and an older instance's cleanup

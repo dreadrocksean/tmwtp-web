@@ -997,7 +997,12 @@ export interface SoundBoard {
   setPreset: (preset: SoundPresetId) => void;
   // New show: clear every clock and per-show counter.
   resetGovernor: () => void;
+  // Whether a press RIGHT NOW would be audible: armed, and the context still
+  // running. Not a latch -- see `running` in the implementation.
   isReady: () => boolean;
+  // Told when that answer changes, so the host can offer the enable button
+  // again. Returns an unsubscribe. One listener; the host is the only caller.
+  onStateChange: (fn: (armed: boolean) => void) => () => void;
   close: () => void;
 }
 
@@ -1021,6 +1026,12 @@ export const createSoundBoard = (options?: {
   let master: GainNode | null = null;
   let ready = false;
   let rendering: Promise<void> | null = null;
+  // Told whenever the context leaves or regains "running", so the host can
+  // put the enable button back. See the armed-but-silent note on `running`.
+  let onState: ((armed: boolean) => void) | null = null;
+  // Set while a self-heal resume is in flight, so a burst of presses against
+  // a suspended context fires one resume rather than one each.
+  let reviving = false;
   // EVERY RUN OF EVERY BED THAT IS STILL SOUNDING. A set per id, not one
   // entry per id.
   //
@@ -1139,6 +1150,40 @@ export const createSoundBoard = (options?: {
     );
   };
 
+  // ARMED IS NOT THE SAME AS RUNNING, and this is the difference that made a
+  // board go quiet mid-gig on 2026-12-23 with nothing on screen to say so.
+  //
+  // `ready` is a latch set once, when the buffers finished rendering. The
+  // CONTEXT can leave "running" long after that and entirely on its own: a
+  // laptop lid closing, the display sleeping, the OS suspending the tab,
+  // Safari backgrounding the page. Nothing in the DOM changes, the board
+  // keeps drawing reactions as they arrive, and `source.start()` on a frozen
+  // clock throws nothing and makes no noise. So every press after that
+  // returned TRUE from a silent board -- which also drew the heckler's name
+  // over silence, the one thing the credit-what-reached-the-room rule in
+  // TvBoard exists to prevent.
+  const running = () => !!ctx && ctx.state === "running";
+
+  // Ask for it back. A context suspended by the environment can usually be
+  // resumed without a fresh gesture, because user activation is sticky for
+  // the document once the board has been armed -- so the common case heals
+  // with nobody touching the laptop. When it cannot, `onState(false)` is what
+  // puts the enable button back on the screen, which is the only route left.
+  const revive = () => {
+    if (!ctx || reviving || ctx.state === "closed") return;
+    reviving = true;
+    ctx.resume().then(
+      () => {
+        reviving = false;
+        onState?.(running() && ready);
+      },
+      () => {
+        reviving = false;
+        onState?.(false);
+      }
+    );
+  };
+
   // NEVER throws. Every caller treats it as "did the board arm?", and an
   // unlock that rejects instead means the board sits on `locked` forever
   // with an unhandled rejection in a console nobody is looking at — which
@@ -1159,6 +1204,14 @@ export const createSoundBoard = (options?: {
       // "not armed", not as an exception out of a click handler.
       if (!ctx || ctx.state === "closed") {
         ctx = new AC();
+        // The board is unattended by definition -- it is a screen on a wall
+        // with a cable to the PA -- so it has to notice this itself rather
+        // than wait to be prodded.
+        ctx.addEventListener("statechange", () => {
+          const armed = running() && ready;
+          onState?.(armed);
+          if (!armed && ctx?.state === "suspended") revive();
+        });
         master = ctx.createGain();
         master.gain.value = volume;
         master.connect(ctx.destination);
@@ -1275,6 +1328,13 @@ export const createSoundBoard = (options?: {
 
   const play: SoundBoard["play"] = (id, opts) => {
     if (!ready || !ctx || !master) return false;
+    // BEFORE the governor, for the same reason as the voice cap below: a drop
+    // must not stamp a cooldown for a sound the room never heard.
+    if (!running()) {
+      lastDecision = { ok: false, reason: "asleep", retryInMs: 0 };
+      revive();
+      return false;
+    }
     const family = buffers.get(id);
     if (!family?.length) return false;
     const spec = SOUNDS[id];
@@ -1453,9 +1513,17 @@ export const createSoundBoard = (options?: {
       governor.check(id, { nowMs: Date.now(), playing: playing ?? null }),
     setPreset: governor.setPreset,
     resetGovernor: governor.reset,
-    isReady: () => ready,
+    // Reports what the room would actually hear, not what was true at arming.
+    isReady: () => ready && running(),
+    onStateChange: (fn) => {
+      onState = fn;
+      return () => {
+        if (onState === fn) onState = null;
+      };
+    },
     close: () => {
       ready = false;
+      onState = null;
       // Those sources die with the context and their `ended` never fires.
       voices.clear();
       activeBeds.clear();
