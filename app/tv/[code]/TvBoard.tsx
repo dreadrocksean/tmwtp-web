@@ -34,6 +34,7 @@ import {
   SoundId,
 } from "@/lib/soundFx";
 import { useSound } from "./SoundHost";
+import ScreenAwake from "./ScreenAwake";
 import {
   BRIGHT_VISUALS,
   VISUAL_GAP_MS,
@@ -469,31 +470,10 @@ const TvBoard: React.FC<TvBoardProps> = ({
     };
   }, [code]);
 
-  // A board that goes black halfway through the first set is useless. Not all
-  // browsers allow this, and nothing can stop the TV's own sleep timer, but
-  // it covers the common case of a laptop casting to the screen.
-  useEffect(() => {
-    let lock: { release: () => Promise<void> } | null = null;
-    const request = async () => {
-      try {
-        const nav = navigator as Navigator & {
-          wakeLock?: { request: (type: "screen") => Promise<typeof lock> };
-        };
-        if (nav.wakeLock) lock = await nav.wakeLock.request("screen");
-      } catch {
-        // Unsupported or refused — the screen may sleep on its own schedule.
-      }
-    };
-    request();
-    const reacquire = () => {
-      if (document.visibilityState === "visible") request();
-    };
-    document.addEventListener("visibilitychange", reacquire);
-    return () => {
-      document.removeEventListener("visibilitychange", reacquire);
-      lock?.release().catch(() => {});
-    };
-  }, []);
+  // Keeping the screen awake moved to <ScreenAwake>, rendered below. The wake
+  // lock alone was not enough: on the Fire TV Stick HD it is not even
+  // implemented, and that stick has no screensaver setting to turn off and no
+  // ADB to turn it off behind the UI's back.
 
   const topVotes = useMemo(
     () => board.songs.reduce((max, song) => Math.max(max, song.votes), 0),
@@ -1199,6 +1179,7 @@ const TvBoard: React.FC<TvBoardProps> = ({
       data-sound-last={lastFx}
       className="flex h-screen w-screen flex-row justify-start overflow-hidden bg-bg-dark text-white"
     >
+      <ScreenAwake />
       <div className="flex min-w-0 flex-1 flex-col p-[3.2vw] pr-0">
         {/* items-center rather than items-baseline now that a photo shares
             the row — a round image cannot sit on a text baseline without
