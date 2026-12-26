@@ -42,6 +42,32 @@ export default function ScreenAwake() {
   );
   const [video, setVideo] = useState<"playing" | "paused" | "failed">("paused");
 
+  // ?diag=1 prints the state onto the board, because the device this has to
+  // work on is a TV stick with no devtools, no console and no way to read an
+  // attribute off a page. Same flag style as ?fx=1, and it survives the
+  // canonical redirect — see page.tsx.
+  //
+  // It doubles as the stale-bundle check: if the readout does not appear at
+  // all, the board is running an older bundle and nothing below is live yet.
+  const [diag, setDiag] = useState(false);
+  const [clock, setClock] = useState(0);
+  const [agent, setAgent] = useState("");
+  useEffect(() => {
+    setDiag(new URLSearchParams(window.location.search).get("diag") === "1");
+    setAgent(navigator.userAgent);
+  }, []);
+  useEffect(() => {
+    if (!diag) return;
+    // currentTime ticking is the proof. A video can report "playing" and sit
+    // at 0 forever if the OS has frozen the media clock, which is exactly the
+    // failure this whole component exists to catch.
+    const tick = setInterval(
+      () => setClock(videoRef.current?.currentTime ?? -1),
+      500
+    );
+    return () => clearInterval(tick);
+  }, [diag]);
+
   // The wake lock. Released and re-requested across visibility, because the
   // spec drops it when the page is hidden and never hands it back by itself.
   useEffect(() => {
@@ -136,22 +162,49 @@ export default function ScreenAwake() {
   }, []);
 
   return (
-    <video
-      ref={videoRef}
-      src="/keepalive.mp4"
-      muted
-      loop
-      autoPlay
-      playsInline
-      preload="auto"
-      aria-hidden
-      tabIndex={-1}
-      data-keepalive={`${video}/${lock}`}
-      /* Not display:none and not visibility:hidden — a hidden video is a
-         video the browser is free to treat as not worth decoding, which
-         defeats the entire point of having it. One nearly-transparent pixel
-         in a corner is still a video that is playing. */
-      className="pointer-events-none fixed bottom-0 right-0 h-px w-px opacity-[0.01]"
-    />
+    <>
+      <video
+        ref={videoRef}
+        src="/keepalive.mp4"
+        muted
+        loop
+        autoPlay
+        playsInline
+        preload="auto"
+        aria-hidden
+        tabIndex={-1}
+        data-keepalive={`${video}/${lock}`}
+        /* Not display:none and not visibility:hidden — a hidden video is a
+           video the browser is free to treat as not worth decoding, which
+           defeats the entire point of having it. One nearly-transparent pixel
+           in a corner is still a video that is playing.
+
+           In diag mode it becomes a visible square, so "is there a video at
+           all" is answerable by looking rather than by trusting this code. */
+        className={
+          diag
+            ? "pointer-events-none fixed bottom-0 right-0 z-50 size-[4vw] border-[0.2vw] border-lime opacity-100"
+            : "pointer-events-none fixed bottom-0 right-0 h-px w-px opacity-[0.01]"
+        }
+      />
+      {diag && (
+        <div className="pointer-events-none fixed bottom-0 left-0 z-50 max-w-[70vw] bg-black/80 p-[1vw] font-mono text-[1.1vw] leading-tight text-lime">
+          <div>
+            video <span className="text-white">{video}</span> · lock{" "}
+            <span className="text-white">{lock}</span>
+          </div>
+          <div>
+            clock{" "}
+            <span className="text-white">
+              {clock < 0 ? "no element" : clock.toFixed(2)}
+            </span>{" "}
+            {/* A clock stuck on one value across reads is a frozen pipeline. */}
+          </div>
+          <div className="mt-[0.5vw] break-all text-[0.8vw] text-white/60">
+            {agent}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
