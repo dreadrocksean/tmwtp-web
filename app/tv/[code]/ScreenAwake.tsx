@@ -52,10 +52,61 @@ export default function ScreenAwake() {
   const [diag, setDiag] = useState(false);
   const [clock, setClock] = useState(0);
   const [agent, setAgent] = useState("");
+
+  // ?loud=1 lets the keepalive video carry live audio instead of being muted,
+  // on the theory that Fire OS counts a silent video as nothing playing.
+  //
+  // PER DEVICE, NEVER GLOBAL, and that is the whole reason it is a flag. Two
+  // machines open the same board at a gig: the TV stick, which only displays,
+  // and the laptop, which feeds the room's mixing desk. Live audio on the
+  // laptop would put a silent track into the PA's audio focus alongside the
+  // SFX engine. Live audio on the stick costs nothing, because nothing is
+  // listening to it. So the stick gets the flag and the laptop never does.
+  //
+  // `muted` stays a rendered prop rather than something set on the element by
+  // hand: this component re-renders twice a second in diag mode, and React
+  // would put a hand-set muted back the way the JSX says on any of them.
+  const [loud, setLoud] = useState(false);
+  const [unmuted, setUnmuted] = useState(false);
+
   useEffect(() => {
-    setDiag(new URLSearchParams(window.location.search).get("diag") === "1");
+    const flags = new URLSearchParams(window.location.search);
+    setDiag(flags.get("diag") === "1");
+    setLoud(flags.get("loud") === "1");
     setAgent(navigator.userAgent);
   }, []);
+
+  // Going loud needs a gesture: an unmuted video is HARDER to autoplay than a
+  // muted one, so this tries anyway on load (some TV builds allow it) and
+  // otherwise waits for the first press, which on a stick is one OK button.
+  useEffect(() => {
+    if (!loud) return;
+    const el = videoRef.current;
+    if (!el) return;
+
+    const goLoud = () => {
+      setUnmuted(true);
+      // The prop lands on the next render; unmuting the element here too
+      // means the attempt and the permission happen in the same gesture,
+      // which is the only moment a browser will grant it.
+      el.muted = false;
+      el.play().catch(() => {
+        // Refused. Back to muted so we at least keep a playing video, and
+        // wait for a real press.
+        setUnmuted(false);
+        el.muted = true;
+        el.play().catch(() => {});
+      });
+    };
+
+    goLoud();
+    window.addEventListener("pointerdown", goLoud, { once: true });
+    window.addEventListener("keydown", goLoud, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", goLoud);
+      window.removeEventListener("keydown", goLoud);
+    };
+  }, [loud]);
   useEffect(() => {
     if (!diag) return;
     // currentTime ticking is the proof. A video can report "playing" and sit
@@ -166,7 +217,7 @@ export default function ScreenAwake() {
       <video
         ref={videoRef}
         src="/keepalive.mp4"
-        muted
+        muted={!unmuted}
         loop
         autoPlay
         playsInline
@@ -191,7 +242,10 @@ export default function ScreenAwake() {
         <div className="pointer-events-none fixed bottom-0 left-0 z-50 max-w-[70vw] bg-black/80 p-[1vw] font-mono text-[1.1vw] leading-tight text-lime">
           <div>
             video <span className="text-white">{video}</span> · lock{" "}
-            <span className="text-white">{lock}</span>
+            <span className="text-white">{lock}</span> · audio{" "}
+            <span className="text-white">
+              {!loud ? "muted" : unmuted ? "LIVE" : "refused"}
+            </span>
           </div>
           <div>
             clock{" "}
