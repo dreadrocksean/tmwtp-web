@@ -1312,6 +1312,9 @@ export interface SoundBoard {
   // ("device error" from the browser's own event, "clock stalled" from the
   // watchdog). Surfaced on the board so a silent venue is diagnosable.
   failure: () => string | null;
+  // A snapshot for the remote report. See the implementation for why the
+  // screen alone cannot tell the three silences apart.
+  diagnostics: () => Record<string, unknown>;
   // Told when that answer changes, so the host can offer the enable button
   // again. Returns an unsubscribe. One listener; the host is the only caller.
   onStateChange: (fn: (armed: boolean) => void) => () => void;
@@ -1930,6 +1933,26 @@ export const createSoundBoard = (options?: {
     // board puts this on `data-sound` so a silent room can be diagnosed from
     // outside the building instead of by asking Adrian what he can hear.
     failure: () => failureReason,
+    // EVERYTHING NEEDED TO SAY WHY A BOARD IS SILENT, from outside the venue.
+    //
+    // There are three different ways unlock() returns false and they are
+    // indistinguishable on screen: the context never reached "running", the
+    // takes never decoded, or the device died. Two evenings have now been
+    // spent asking Adrian what he can hear in order to tell them apart.
+    diagnostics: () => ({
+      ctxState: ctx?.state ?? "none",
+      sampleRate: ctx?.sampleRate ?? 0,
+      ready,
+      deviceFailed,
+      failureReason,
+      // The decode is the suspect the screen can never show: a board that
+      // fetched nothing and a board whose device died both just sit there.
+      buffers: buffers.size,
+      takes: [...buffers.values()].reduce((n, f) => n + f.length, 0),
+      voices: voices.size,
+      beds: activeBeds.size,
+      rendering: !!rendering,
+    }),
     onStateChange: (fn) => {
       onState = fn;
       return () => {

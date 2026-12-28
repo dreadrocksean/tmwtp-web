@@ -64,6 +64,55 @@ export const useSound = (): SoundHostValue => {
   return value;
 };
 
+// WHAT THE BOARD TELLS THE DESK WHEN IT CANNOT MAKE A NOISE.
+//
+// Fire and forget, on purpose: a report that failed must never be the reason
+// a board does not arm, and `keepalive` lets the last one survive the page
+// going away. See app/api/sound-report/route.ts for why this exists at all.
+// Bumped by hand whenever something here changes that a report needs to be
+// read against. Adrian's first question when a fix does not work is whether
+// the board is even running it, and this is the answer in the log rather than
+// an argument about caches.
+const SOUND_BUILD = "2026-12-28b-device-failure";
+
+const report = (why: string, sounds: SoundBoard | null, armed: boolean) => {
+  if (typeof window === "undefined" || !sounds) return;
+  try {
+    const mem = (
+      performance as unknown as {
+        memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
+      }
+    ).memory;
+    const body = {
+      why,
+      armed,
+      build: SOUND_BUILD,
+      at: new Date().toISOString(),
+      // Which board. The path is the only place this component can learn it
+      // without threading the code down from the page.
+      path: window.location.pathname + window.location.search,
+      ...sounds.diagnostics(),
+      // The decode is held outside the JS heap, so these do not measure the
+      // takes directly -- they measure whether the tab is under pressure at
+      // all, which is the question after today's set grew by 27%.
+      heapMb: mem ? Math.round(mem.usedJSHeapSize / 1048576) : null,
+      heapCapMb: mem ? Math.round(mem.jsHeapSizeLimit / 1048576) : null,
+      deviceMemoryGb:
+        (navigator as unknown as { deviceMemory?: number }).deviceMemory ??
+        null,
+      ua: navigator.userAgent,
+    };
+    void fetch("/api/sound-report", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      keepalive: true,
+    }).catch(() => undefined);
+  } catch {
+    // Diagnostics must not be able to break the thing they diagnose.
+  }
+};
+
 export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
   const soundRef = useRef<SoundBoard | null>(null);
   const [soundReady, setSoundReady] = useState(false);
@@ -77,6 +126,7 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
     let mounted = true;
     sounds.unlock().then(
       (ok) => {
+        report("mount", sounds, ok);
         if (mounted) setSoundReady(ok);
       },
       // unlock() is written never to reject, and this is here anyway: if it
@@ -99,6 +149,9 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
     // before it will resume.
     const unsubscribe = sounds.onStateChange((armed) => {
       if (!mounted) return;
+      // Only the bad news. An armed board reporting every resume would bury
+      // the one line that matters.
+      if (!armed) report("state-change", sounds, armed);
       setSoundReady(armed);
       setSoundFailure(sounds.failure());
     });
@@ -106,6 +159,7 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
       if (document.visibilityState !== "visible") return;
       sounds.unlock().then(
         (ok) => {
+          if (!ok) report("rearm", sounds, ok);
           if (!mounted) return;
           setSoundReady(ok);
           setSoundFailure(sounds.failure());
@@ -164,12 +218,24 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
     // reloading the page useless while closing the tab worked.
     sounds.unlock().then(
       (ok) => {
+        // ALWAYS reported, pass or fail. This is the press Adrian makes when
+        // the room has gone quiet, so it is the one moment where knowing the
+        // board armed fine is as useful as knowing it did not.
+        report("button", sounds, ok);
         setSoundReady(ok);
         setSoundFailure(sounds.failure());
         // Immediate proof it works, and it doubles as the level-setting tone.
-        if (ok) sounds.play("test", { force: true });
+        if (ok) {
+          const played = sounds.play("test", { force: true });
+          // Whether the engine thinks the tone actually went out. A true here
+          // with silence in the room means the device, not the engine.
+          report(played ? "test-tone-played" : "test-tone-refused", sounds, ok);
+        }
       },
-      () => setSoundReady(false)
+      () => {
+        report("button-rejected", sounds, false);
+        setSoundReady(false);
+      }
     );
   }, []);
 
