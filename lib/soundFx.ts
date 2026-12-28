@@ -84,6 +84,28 @@ export type SoundId =
   | "booyah"
   | "growl"
   | "mmm"
+  // Added 2026-12-28. Anticipation, comedy and occasion -- the three things
+  // the catalogue could not say.
+  //
+  // The list was nine. Two of the nine are not here: `happy-birthday` was
+  // dropped, and `burn` ("Ohhhhh!") was cut because no take of it came out
+  // usable -- a room going "ohhhh" turns out to be hard to fake and hard to
+  // generate. Their two slots in the picker went to the three sounds below
+  // rather than being held open for a synth nobody wants to hear through a
+  // PA, so the set is one button larger than the shortlist, not three.
+  | "encore"
+  | "rimshot"
+  | "crickets"
+  | "sad-trombone"
+  | "gasp"
+  | "whistle"
+  | "slow-clap"
+  // Not on the shortlist at all. These exist because the recordings exist:
+  // the comedy group turned out to want a laugh as well as the silence that
+  // follows one, and "one more song" grew a greedier sibling.
+  | "10-more-songs"
+  | "sitcom-laugh"
+  | "crazy-laugh"
   // Beds: ambience that runs for ten to thirty seconds under the band.
   | "breeze"
   | "surf"
@@ -526,6 +548,287 @@ const SOUNDS: Record<SoundId, SoundSpec> = {
   mmm: {
     label: "Mmmm",
     seconds: 6,
+  },
+
+  // ── Added 2026-12-28 ──────────────────────────────────────────────────
+  //
+  // These shipped as synth PLACEHOLDERS and none of them is one any more:
+  // real takes for all seven landed in public/sfx the same day, and a
+  // family with files wins -- see the `variants` line, where the synth is
+  // only counted when the family is empty.
+  //
+  // The renders stay anyway. The loader falls back to the synth when EVERY
+  // file in a family fails to fetch, which on a venue's wifi is the
+  // difference between a button that sounds wrong and a button that sounds
+  // broken. Delete a render only when its sound is deleted.
+
+  // Ba-dum-tss. Two drum hits and a cymbal: the shape is the joke, so the
+  // timing matters more than the timbre.
+  rimshot: {
+    label: "Ba-dum-tss",
+    seconds: 1.2,
+    render: (ctx) => {
+      [0, 0.16].forEach((t0, i) => {
+        const body = ctx.createOscillator();
+        body.type = "triangle";
+        body.frequency.setValueAtTime(i ? 150 : 190, t0);
+        body.frequency.exponentialRampToValueAtTime(70, t0 + 0.12);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(0.62, t0 + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+        body.connect(g).connect(ctx.destination);
+        body.start(t0);
+        body.stop(t0 + 0.16);
+
+        const snap = noiseSource(ctx, 0.08, 11 + i);
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(1900, t0);
+        const sg = ctx.createGain();
+        sg.gain.setValueAtTime(0.0001, t0);
+        sg.gain.linearRampToValueAtTime(0.34, t0 + 0.003);
+        sg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.07);
+        snap.connect(bp).connect(sg).connect(ctx.destination);
+        snap.start(t0);
+      });
+
+      // The tss. Bright, and allowed to ring well past the hits.
+      const cym = noiseSource(ctx, 0.9, 13);
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.setValueAtTime(5200, 0);
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, 0.32);
+      cg.gain.linearRampToValueAtTime(0.45, 0.336);
+      cg.gain.exponentialRampToValueAtTime(0.0001, 1.15);
+      cym.connect(hp).connect(cg).connect(ctx.destination);
+      cym.start(0.32);
+    },
+  },
+
+  // Womp womp womp womp. Four falling steps with the slide between them --
+  // a trombone that stops dead on each note reads as a synth, not a joke.
+  "sad-trombone": {
+    label: "Womp womp",
+    seconds: 1.8,
+    render: (ctx) => {
+      const steps = [233.1, 207.7, 185.0, 155.6];
+      const osc = ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(steps[0], 0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, 0);
+      steps.forEach((f, i) => {
+        const t0 = i * 0.36;
+        osc.frequency.setValueAtTime(osc.frequency.value, t0);
+        osc.frequency.exponentialRampToValueAtTime(f, t0 + 0.08);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(0.85, t0 + 0.05);
+        g.gain.setValueAtTime(0.85, t0 + 0.24);
+        g.gain.exponentialRampToValueAtTime(0.02, t0 + 0.34);
+      });
+      // A trombone is nearly all low harmonics; unfiltered sawtooth buzzes.
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(1100, 0);
+      osc.connect(g).connect(lp).connect(ctx.destination);
+      osc.start(0);
+      osc.stop(1.8);
+    },
+  },
+
+  // Chirps in threes, which is what makes it read as crickets rather than as
+  // a smoke alarm.
+  crickets: {
+    label: "Crickets",
+    seconds: 3,
+    render: (ctx) => {
+      const frames = Math.ceil(3 * ctx.sampleRate);
+      const buffer = ctx.createBuffer(1, frames, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      const chirp = (atSec: number) => {
+        const start = Math.floor(atSec * ctx.sampleRate);
+        const len = Math.floor(0.03 * ctx.sampleRate);
+        for (let i = 0; i < len && start + i < frames; i += 1) {
+          const env = Math.sin((Math.PI * i) / len) ** 2;
+          data[start + i] +=
+            Math.sin((2 * Math.PI * 4600 * i) / ctx.sampleRate) * env * 0.5;
+        }
+      };
+      // Three groups, each three chirps, with the gaps a real field has.
+      [0.15, 1.05, 2.0].forEach((base) =>
+        [0, 0.075, 0.15].forEach((o) => chirp(base + o))
+      );
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(4600, 0);
+      bp.Q.setValueAtTime(6, 0);
+      src.connect(bp).connect(ctx.destination);
+      src.start(0);
+    },
+  },
+
+  // The two-finger whistle: a pitch that scoops UP and holds, which is the
+  // part that separates it from a kettle.
+  whistle: {
+    label: "Whistle",
+    seconds: 1.2,
+    render: (ctx) => {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(1500, 0);
+      osc.frequency.exponentialRampToValueAtTime(2550, 0.12);
+      osc.frequency.setValueAtTime(2550, 0.6);
+      osc.frequency.exponentialRampToValueAtTime(2300, 0.95);
+      osc
+        .connect(
+          envelope(ctx, { attack: 0.03, hold: 0.62, release: 0.3, peak: 0.8 })
+        )
+        .connect(ctx.destination);
+      osc.start(0);
+      osc.stop(1.2);
+
+      // A whistle is air before it is a tone.
+      const air = noiseSource(ctx, 1.0, 17);
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(2400, 0);
+      bp.Q.setValueAtTime(3, 0);
+      air
+        .connect(bp)
+        .connect(
+          envelope(ctx, { attack: 0.03, hold: 0.6, release: 0.3, peak: 0.12 })
+        )
+        .connect(ctx.destination);
+      air.start(0);
+    },
+  },
+
+  // Claps that START slow and close up. Built as a buffer rather than from
+  // burstSource, because burstSource places its bursts at RANDOM and the
+  // whole content of a slow clap is that the spacing is deliberate.
+  "slow-clap": {
+    label: "Slow clap",
+    seconds: 4,
+    render: (ctx) => {
+      const frames = Math.ceil(4 * ctx.sampleRate);
+      const buffer = ctx.createBuffer(1, frames, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      const rnd = mulberry32(23);
+      const decay = Math.floor(0.09 * ctx.sampleRate);
+      let at = 0.1;
+      let gap = 0.62;
+      while (at < 3.7) {
+        const start = Math.floor(at * ctx.sampleRate);
+        for (let i = 0; i < decay && start + i < frames; i += 1) {
+          data[start + i] +=
+            (rnd() * 2 - 1) * Math.exp((-i / decay) * 5) * 0.85;
+        }
+        at += gap;
+        // Accelerating -- sarcasm turning into applause -- but FLOORED. A
+        // purely geometric gap sums to a finite 2.82s, so the loop bound at
+        // 3.7s would never be reached and this would spin forever. The floor
+        // is also what the sound wants: a slow clap that speeds up without
+        // limit becomes a buzz, where a real one tops out at applause rate.
+        gap = Math.max(0.14, gap * 0.78);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(1500, 0);
+      bp.Q.setValueAtTime(0.9, 0);
+      src.connect(bp).connect(ctx.destination);
+      src.start(0);
+    },
+  },
+
+  // The intake of breath. Rising filter and rising level, cut off sharply --
+  // a gasp that fades out is a sigh.
+  gasp: {
+    label: "Gasp",
+    seconds: 1.2,
+    render: (ctx) => {
+      const air = noiseSource(ctx, 0.75, 29);
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(500, 0);
+      bp.frequency.exponentialRampToValueAtTime(1800, 0.42);
+      bp.Q.setValueAtTime(1.4, 0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, 0);
+      g.gain.linearRampToValueAtTime(0.75, 0.34);
+      g.gain.setValueAtTime(0.75, 0.42);
+      g.gain.exponentialRampToValueAtTime(0.0001, 0.56);
+      air.connect(bp).connect(g).connect(ctx.destination);
+      air.start(0);
+    },
+  },
+
+  // "One more song!" -- three syllables, twice. The synth can only carry the
+  // RHYTHM of the chant, not the words, which is why this one needed the
+  // real recording most. It has two now: a full room chanting it four times
+  // over eight seconds.
+  encore: {
+    label: "One more song!",
+    seconds: 3,
+    render: (ctx) => {
+      const syllables = [0, 0.3, 0.6, 1.5, 1.8, 2.1];
+      syllables.forEach((t0, i) => {
+        const voices = ctx.createGain();
+        voices.gain.setValueAtTime(0.3, t0);
+        [0, 6, -7].forEach((detune) => {
+          const osc = ctx.createOscillator();
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(i % 3 === 2 ? 155 : 196, t0);
+          osc.detune.setValueAtTime(detune, t0);
+          osc.connect(voices);
+          osc.start(t0);
+          osc.stop(t0 + 0.26);
+        });
+        const vow = ctx.createBiquadFilter();
+        vow.type = "bandpass";
+        vow.frequency.setValueAtTime(700, t0);
+        vow.Q.setValueAtTime(3.5, t0);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(0.9, t0 + 0.04);
+        g.gain.setValueAtTime(0.9, t0 + 0.17);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.25);
+        voices.connect(vow).connect(g).connect(ctx.destination);
+      });
+    },
+  },
+
+  // ── Added 2026-12-28, after the takes came back ───────────────────────
+  //
+  // No `render` on any of these three. A synth exists to keep a button alive
+  // until a recording lands; these arrived AS recordings, so writing one
+  // would be inventing a fallback for a file that already plays. `seconds`
+  // is only used to size an offline render, so it is here as documentation
+  // of the take length and nothing reads it.
+  //
+  // "Ten more songs" is the greedy version of the encore chant and a
+  // separate button on purpose: one is the room asking, the other is the
+  // room pushing its luck, and they are funny for different reasons.
+  "10-more-songs": {
+    label: "Ten more songs!",
+    seconds: 4,
+  },
+  // The canned sitcom laugh. Mechanical and obviously fake, which is the
+  // joke -- it is the board laughing, not the room.
+  "sitcom-laugh": {
+    label: "Laugh track",
+    seconds: 5,
+  },
+  // One person losing it. The opposite number to the laugh track: a single
+  // real voice where that one is a machine.
+  "crazy-laugh": {
+    label: "Crazy laugh",
+    seconds: 5,
   },
 
   breeze: {
@@ -1100,10 +1403,15 @@ export const createSoundBoard = (options?: {
         const urls = SFX_FAMILIES[id] ?? [];
 
         if (urls.length) {
-          // Each variant is levelled on its OWN, not as a family. They are
-          // separate takes at whatever level they were recorded, so matching
-          // them individually to the target is what stops a random pick from
-          // being a volume lottery through a rig at gig level.
+          // A FILE IS NOT LEVELLED. This block used to normalise every take
+          // on load, and killing that is what "the files own their own
+          // level" means -- measureRms below is read only to decide whether
+          // the take ends abruptly enough to need a tail fade.
+          //
+          // The cost is that a family of takes at different levels IS a
+          // volume lottery, and nothing here will save it. That is a
+          // mastering job on the files, which is the right place for it:
+          // see sfx-files-are-authoritative.
           const decoded = await Promise.all(
             urls.map(async (url) => {
               try {

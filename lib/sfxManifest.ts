@@ -2,6 +2,10 @@
 // Add or remove files in public/sfx and this is rebuilt by predev/prebuild.
 
 export const SFX_FAMILIES: Record<string, readonly string[]> = {
+  "10-more-songs": [
+    "/sfx/10-more-songs1.mp3",
+    "/sfx/10-more-songs2.mp3",
+  ],
   "applause": [
     "/sfx/applause.m4a",
   ],
@@ -31,12 +35,24 @@ export const SFX_FAMILIES: Record<string, readonly string[]> = {
   "come-on": [
     "/sfx/come-on.m4a",
   ],
+  "crazy-laugh": [
+    "/sfx/crazy-laugh1.mp3",
+    "/sfx/crazy-laugh2.mp3",
+    "/sfx/crazy-laugh3.mp3",
+  ],
+  "crickets": [
+    "/sfx/crickets1.wav",
+  ],
   "damn": [
     "/sfx/damn.m4a",
   ],
   "dats-my-jam": [
     "/sfx/dats-my-jam1.mp3",
     "/sfx/dats-my-jam2.mp3",
+  ],
+  "encore": [
+    "/sfx/encore1.mp3",
+    "/sfx/encore2.mp3",
   ],
   "explosion": [
     "/sfx/explosion1.mp3",
@@ -50,6 +66,10 @@ export const SFX_FAMILIES: Record<string, readonly string[]> = {
   ],
   "freebird": [
     "/sfx/freebird.m4a",
+  ],
+  "gasp": [
+    "/sfx/gasp1.mp3",
+    "/sfx/gasp2.mp3",
   ],
   "gong": [
     "/sfx/gong.m4a",
@@ -84,8 +104,23 @@ export const SFX_FAMILIES: Record<string, readonly string[]> = {
     "/sfx/rain1.mp3",
     "/sfx/rain2.mp3",
   ],
+  "rimshot": [
+    "/sfx/rimshot1.mp3",
+  ],
+  "sad-trombone": [
+    "/sfx/sad-trombone1.mp3",
+  ],
   "shh": [
     "/sfx/shh.mp3",
+  ],
+  "sitcom-laugh": [
+    "/sfx/sitcom-laugh1.mp3",
+    "/sfx/sitcom-laugh2.mp3",
+    "/sfx/sitcom-laugh3.mp3",
+    "/sfx/sitcom-laugh4.mp3",
+  ],
+  "slow-clap": [
+    "/sfx/slow-clap1.mp3",
   ],
   "surf": [
     "/sfx/surf.mp3",
@@ -101,6 +136,10 @@ export const SFX_FAMILIES: Record<string, readonly string[]> = {
   ],
   "we-love-you-landon": [
     "/sfx/we-love-you-landon.mp3",
+  ],
+  "whistle": [
+    "/sfx/whistle1.mp3",
+    "/sfx/whistle2.mp3",
   ],
   "wow": [
     "/sfx/wow.m4a",

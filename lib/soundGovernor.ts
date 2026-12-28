@@ -70,6 +70,20 @@ export const SOUND_KIND: Record<SoundId, SoundKind> = {
   booyah: "reaction",
   growl: "reaction",
   mmm: "reaction",
+  // Added 2026-12-28. Nothing on the shortlist was filed as a `reaction`:
+  // that group already held nine ways to approve, and these exist to say the
+  // things it could not. `crazy-laugh` below is the one exception, and it
+  // earns the kind honestly -- one voice, reacting, not approving.
+  encore: "phrase",
+  rimshot: "hit",
+  crickets: "hit",
+  "sad-trombone": "hit",
+  gasp: "crowd",
+  whistle: "crowd",
+  "slow-clap": "crowd",
+  "10-more-songs": "phrase",
+  "sitcom-laugh": "hit",
+  "crazy-laugh": "reaction",
   breeze: "ambience",
   surf: "ambience",
   "night-forest": "ambience",
@@ -194,6 +208,17 @@ const SOUND_RULE: Partial<Record<SoundId, Partial<SoundRule>>> = {
   // let the next explosion start while the last one is still falling, which
   // is mud rather than punctuation.
   explosion: { cooldownMs: 16000 },
+  // Four seconds of accelerating claps telling one joke. Two of them at once
+  // are not a slower clap, they are a fast one -- the only member of `crowd`
+  // that cannot be mashed.
+  "slow-clap": { cooldownMs: 6000 },
+  // "The joke died" is funny once a night. Said twice it is the heckler.
+  crickets: { cooldownMs: 30000 },
+  // Five seconds of cackling against a `reaction` default of four, so the
+  // default would let the next one start before the last one stopped. Same
+  // correction as explosion and gong: a cooldown shorter than the take is
+  // not a cooldown.
+  "crazy-laugh": { cooldownMs: 9000 },
   // A gong rings for five or six seconds. The `hit` default of 6s would let
   // the next one start while the last is still ringing -- and unlike an
   // explosion, two overlapping gongs are not mud, they are a second song

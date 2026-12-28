@@ -131,3 +131,6 @@ dist
 .DS_Store
 .vercel
 .env*
+
+# Ableton/DAW analysis turds that land beside the sfx sources
+*.asd
