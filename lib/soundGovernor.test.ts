@@ -546,10 +546,21 @@ describe('a bed press during that bed extends it', () => {
     // fake has to be one too, and the handler is kept so a test can drive a
     // suspend.
     const listeners: Record<string, Array<() => void>> = {};
+    // A TICKING CLOCK, because arming now waits for one. A real context only
+    // advances currentTime once the device is really pulling samples, and a
+    // fake frozen at zero is a fake of a board that makes no sound -- which
+    // is exactly what these tests are not about.
+    const born = Date.now();
     const context = {
       state: 'running',
       destination: {},
-      currentTime: 0,
+      ticking: true,
+      frozenAt: 0,
+      get currentTime() {
+        if (!context.ticking) return context.frozenAt;
+        context.frozenAt = (Date.now() - born) / 1000;
+        return context.frozenAt;
+      },
       addEventListener(type: string, fn: () => void) {
         (listeners[type] ??= []).push(fn);
       },
@@ -598,8 +609,12 @@ describe('a bed press during that bed extends it', () => {
     g.fetch = async () => ({ arrayBuffer: async () => new ArrayBuffer(8) });
     console.error = () => undefined;
     try {
-      const board = createSoundBoard();
+      const board = createSoundBoard({ startLeadS: 0 });
       assert.equal(await board.unlock(), true, 'board failed to arm');
+      // Arming needs a clock that moves; the assertions below need one that
+      // does not. Freeze it back to zero now that the board is up.
+      context.ticking = false;
+      context.frozenAt = 0;
       await fn(board, gains, context as unknown as {
         state: string;
         emit: (type: string) => void;
@@ -1015,5 +1030,157 @@ describe('a board whose audio device dies', () => {
       },
       { watchdogMs: 5 }
     );
+  });
+});
+
+// "THE WEB SOUNDS NEVER PLAY THE FIRST TIME." -- Adrian, 2026-12-28.
+//
+// Two faults, compounding, and neither visible from inside Chromium, which is
+// all the probes here had ever used. The board runs WebKit (a DuckDuckGo
+// browser on a Mac): it resolves resume() and reports "running" before the
+// audio device is really pulling samples, and it does not forgive a source
+// scheduled at a moment that has already passed. So the arming tone -- the
+// board's own proof that sound works -- was fired into a renderer that had
+// not started, play() truthfully reported success, and the room heard
+// nothing until the press after.
+describe('the first sound after arming', () => {
+  const SAMPLE_RATE = 44100;
+
+  const harness = (opts?: { clockStarts?: boolean }) => {
+    const starts: number[] = [];
+    const listeners: Record<string, Array<() => void>> = {};
+    const data = new Float32Array(Math.round(0.6 * SAMPLE_RATE)).fill(0.3);
+    const born = Date.now();
+    const context = {
+      state: 'running',
+      destination: {},
+      // A device that never starts leaves this at zero for ever, which is
+      // precisely the state the board used to call "armed".
+      get currentTime() {
+        return opts?.clockStarts === false ? 0 : (Date.now() - born) / 1000;
+      },
+      addEventListener(type: string, fn: () => void) {
+        (listeners[type] ??= []).push(fn);
+      },
+      removeEventListener() {},
+      createGain: () => ({
+        gain: {
+          value: 1,
+          setValueAtTime() {},
+          linearRampToValueAtTime() {},
+          cancelScheduledValues() {},
+        },
+        connect: () => undefined,
+      }),
+      createBufferSource: () => ({
+        buffer: null,
+        onended: null,
+        connect: () => undefined,
+        start: (t: number) => starts.push(t),
+        stop: () => undefined,
+        addEventListener: () => undefined,
+      }),
+      resume: async () => undefined,
+      close: async () => undefined,
+      decodeAudioData: async () => ({
+        duration: 0.6,
+        length: data.length,
+        sampleRate: SAMPLE_RATE,
+        numberOfChannels: 1,
+        getChannelData: () => data,
+      }),
+    };
+    return { context, starts };
+  };
+
+  const withAudio = async (
+    rig: ReturnType<typeof harness>,
+    fn: (board: ReturnType<typeof createSoundBoard>) => Promise<void>
+  ) => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = {
+      AudioContext: g.AudioContext,
+      OfflineAudioContext: g.OfflineAudioContext,
+      window: g.window,
+      fetch: g.fetch,
+      error: console.error,
+    };
+    g.AudioContext = function () {
+      return rig.context;
+    };
+    g.OfflineAudioContext = function () {
+      throw new Error('no synth under test');
+    };
+    g.window = g;
+    g.fetch = async () => ({ arrayBuffer: async () => new ArrayBuffer(8) });
+    console.error = () => undefined;
+    try {
+      const board = createSoundBoard();
+      await fn(board);
+      board.close();
+    } finally {
+      g.AudioContext = saved.AudioContext;
+      g.OfflineAudioContext = saved.OfflineAudioContext;
+      g.window = saved.window;
+      g.fetch = saved.fetch;
+      console.error = saved.error;
+    }
+  };
+
+  test('a sound is scheduled ahead of now, not at now', async () => {
+    const rig = harness();
+    await withAudio(rig, async (board) => {
+      assert.equal(await board.unlock(), true, 'board failed to arm');
+      const before = rig.context.currentTime;
+      assert.equal(board.play('rimshot', { force: true }), true);
+      assert.equal(rig.starts.length, 1, 'nothing was started');
+      // THE BUG: this used to be exactly currentTime, which the audio thread
+      // receives already in the past.
+      assert.ok(
+        rig.starts[0] > before,
+        `started at ${rig.starts[0]}, which is not ahead of ${before}`
+      );
+    });
+  });
+
+  test('the lead is short enough to be inaudible', async () => {
+    const rig = harness();
+    await withAudio(rig, async (board) => {
+      await board.unlock();
+      const before = rig.context.currentTime;
+      board.play('rimshot', { force: true });
+      // A lead is insurance, not latency. Anything a listener could notice as
+      // a delay would trade one complaint for another.
+      assert.ok(
+        rig.starts[0] - before < 0.12,
+        `lead of ${rig.starts[0] - before}s is audible`
+      );
+    });
+  });
+
+  test('a context that never starts producing is not armed', async () => {
+    const rig = harness({ clockStarts: false });
+    await withAudio(rig, async (board) => {
+      // resume() resolved, state says "running", every take decoded -- and
+      // the device is not running. This is what WebKit hands back, and what
+      // used to be reported to the host as a working board.
+      assert.equal(rig.context.state, 'running');
+      assert.equal(
+        await board.unlock(),
+        false,
+        'armed against a device that never started'
+      );
+      assert.equal(board.isReady(), false);
+    });
+  });
+
+  test('and so the arming tone is never fired into a dead renderer', async () => {
+    const rig = harness({ clockStarts: false });
+    await withAudio(rig, async (board) => {
+      // SoundHost plays the test tone only `if (ok)`. With unlock() now
+      // honest about the device, that guard finally means something.
+      assert.equal(await board.unlock(), false);
+      assert.equal(rig.starts.length, 0, 'something was played anyway');
+    });
   });
 });

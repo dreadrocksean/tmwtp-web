@@ -216,6 +216,22 @@ const BED_TAIL_FADE_S = 2;
 // `applause` is the only thing being refused.
 const MAX_VOICES_PER_SOUND = 10;
 
+// HOW FAR AHEAD A SOUND IS SCHEDULED.
+//
+// Adrian, 2026-12-28: "the web sounds never play the first time." Sources
+// were started at exactly `ctx.currentTime`, which is already in the past by
+// the time the command reaches the audio thread. Chromium forgives that and
+// plays from the top; WebKit -- which is what the board actually runs, a
+// DuckDuckGo browser on a Mac, not the Chrome every probe here assumed --
+// does not reliably. A lead of a few tens of milliseconds is inaudible, costs
+// nothing, and is what every other Web Audio scheduler does.
+const START_LEAD_S = 0.06;
+
+// How long to wait for a resumed context to actually start producing, and how
+// often to look. See `awaitClock`.
+const CLOCK_START_TIMEOUT_MS = 600;
+const CLOCK_POLL_MS = 25;
+
 // How often to check that a context claiming "running" is really running.
 // Long enough to be free, short enough that a board dying between songs is
 // caught before the next fan presses something.
@@ -1327,9 +1343,15 @@ export const createSoundBoard = (options?: {
   // Only so a test can watch the stalled-clock detector fire without waiting
   // four seconds or mocking the clock out from under an async unlock.
   watchdogMs?: number;
+  // Only for the fade and level tests, which assert absolute schedule times
+  // against a deliberately frozen clock. They are about how runs of a bed
+  // share a level, not about when a sound starts, and a lead of 0 keeps their
+  // arithmetic readable. The lead itself has its own test.
+  startLeadS?: number;
 }): SoundBoard => {
   const volume = options?.volume ?? 1;
   const watchdogMs = options?.watchdogMs ?? WATCHDOG_MS;
+  const startLead = options?.startLeadS ?? START_LEAD_S;
 
   // The single global cooldown this used to carry has been replaced by the
   // governor, which knows what KIND each sound is. That is a deliberate
@@ -1553,6 +1575,33 @@ export const createSoundBoard = (options?: {
     (watchdog as unknown as { unref?: () => void }).unref?.();
   };
 
+  // A CONTEXT CAN SAY "running" BEFORE IT IS PRODUCING ANYTHING.
+  //
+  // WebKit resolves resume() and flips the state well before the audio device
+  // is actually pulling samples, and a source started inside that window is
+  // simply lost. That is why the board's first press made no sound and the
+  // second one did: the first press was what woke the device, and its own
+  // arming tone went out into a renderer that had not started yet.
+  //
+  // The clock is the honest signal -- `currentTime` only moves once samples
+  // are really being pulled -- so arming waits for it to move. Bounded, and
+  // it returns false rather than throwing: a device that never starts is a
+  // board that is not armed, which the enable button already knows how to
+  // present.
+  const awaitClock = async (): Promise<boolean> => {
+    if (!ctx) return false;
+    const started = ctx.currentTime;
+    const deadline = Date.now() + CLOCK_START_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (!ctx || ctx.state !== "running") return false;
+      if (ctx.currentTime > started) return true;
+      await new Promise((r) => setTimeout(r, CLOCK_POLL_MS));
+    }
+    // Not condemned: a context that has not started is not the same as one
+    // that started and died, and the press that follows may well start it.
+    return !!ctx && ctx.currentTime > started;
+  };
+
   const stopWatchdog = () => {
     if (watchdog) clearInterval(watchdog);
     watchdog = null;
@@ -1664,7 +1713,10 @@ export const createSoundBoard = (options?: {
           if (!buffers.size) rendering = null;
         }
       }
-      ready = buffers.size > 0;
+      // Both conditions, in this order: something to play, and a device that
+      // is really playing it. Reporting armed on the first alone is what put
+      // the arming tone into a renderer that had not started.
+      ready = buffers.size > 0 && (await awaitClock());
       if (ready) startWatchdog();
       return ready;
     } catch (err) {
@@ -1808,7 +1860,7 @@ export const createSoundBoard = (options?: {
       }
     }
 
-    const at = ctx.currentTime;
+    const at = ctx.currentTime + startLead;
 
     // Its own gain node, so a bed can be trimmed under the one-shots and
     // faded independently of everything else running.
@@ -1834,7 +1886,9 @@ export const createSoundBoard = (options?: {
     source.buffer = buffer;
     source.connect(gain);
     // Started at the same clock reading the fades are scheduled against, so
-    // the tail lands on the end of the buffer rather than near it.
+    // the tail lands on the end of the buffer rather than near it -- and a
+    // short lead ahead of now, so the audio thread receives it before the
+    // moment it is meant to begin. See START_LEAD_S.
     source.start(at);
 
     // ── Holding a voice, and giving it back ──────────────────────────────
@@ -1952,6 +2006,14 @@ export const createSoundBoard = (options?: {
       voices: voices.size,
       beds: activeBeds.size,
       rendering: !!rendering,
+      // Does this engine even have the browser's death notice? Chromium does.
+      // Whether WebKit -- which is what the board actually runs -- does is
+      // unknown here, and if it does not then the clock watchdog is the only
+      // detector on the board that matters.
+      hasErrorEvent: !!ctx && "onerror" in ctx,
+      // WebKit has a state Chromium does not: "interrupted". Worth seeing in
+      // a report before writing any handling for it.
+      leadS: startLead,
     }),
     onStateChange: (fn) => {
       onState = fn;

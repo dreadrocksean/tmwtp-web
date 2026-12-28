@@ -73,7 +73,7 @@ export const useSound = (): SoundHostValue => {
 // read against. Adrian's first question when a fix does not work is whether
 // the board is even running it, and this is the answer in the log rather than
 // an argument about caches.
-const SOUND_BUILD = "2026-12-28b-device-failure";
+const SOUND_BUILD = "2026-12-28c-first-sound";
 
 const report = (why: string, sounds: SoundBoard | null, armed: boolean) => {
   if (typeof window === "undefined" || !sounds) return;
