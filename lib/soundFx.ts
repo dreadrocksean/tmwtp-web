@@ -216,6 +216,11 @@ const BED_TAIL_FADE_S = 2;
 // `applause` is the only thing being refused.
 const MAX_VOICES_PER_SOUND = 10;
 
+// How often to check that a context claiming "running" is really running.
+// Long enough to be free, short enough that a board dying between songs is
+// caught before the next fan presses something.
+const WATCHDOG_MS = 4000;
+
 // One run of one bed, and the one node that run's level is adjusted on.
 //
 // A bed is played through TWO gain nodes, and the split is the whole reason it
@@ -1303,6 +1308,10 @@ export interface SoundBoard {
   // Whether a press RIGHT NOW would be audible: armed, and the context still
   // running. Not a latch -- see `running` in the implementation.
   isReady: () => boolean;
+  // null while healthy, otherwise which signal caught a dead audio device
+  // ("device error" from the browser's own event, "clock stalled" from the
+  // watchdog). Surfaced on the board so a silent venue is diagnosable.
+  failure: () => string | null;
   // Told when that answer changes, so the host can offer the enable button
   // again. Returns an unsubscribe. One listener; the host is the only caller.
   onStateChange: (fn: (armed: boolean) => void) => () => void;
@@ -1312,8 +1321,12 @@ export interface SoundBoard {
 export const createSoundBoard = (options?: {
   volume?: number;
   preset?: SoundPresetId;
+  // Only so a test can watch the stalled-clock detector fire without waiting
+  // four seconds or mocking the clock out from under an async unlock.
+  watchdogMs?: number;
 }): SoundBoard => {
   const volume = options?.volume ?? 1;
+  const watchdogMs = options?.watchdogMs ?? WATCHDOG_MS;
 
   // The single global cooldown this used to carry has been replaced by the
   // governor, which knows what KIND each sound is. That is a deliberate
@@ -1328,6 +1341,25 @@ export const createSoundBoard = (options?: {
   let ctx: AudioContext | null = null;
   let master: GainNode | null = null;
   let ready = false;
+  // WHY `state === "running"` IS NOT A HEALTH CHECK.
+  //
+  // Adrian, 2026-12-28: "i cant be losing sound on the tv board. i reloaded in
+  // place. got the sound button. clicked it. no sound." Measured the same day
+  // against the live board: `new AudioContext()` does NOT throw when the
+  // device is exhausted -- it builds eighty of them without complaint -- and a
+  // context whose device has died does NOT move to "closed". It sits there
+  // reporting "running" while the renderer feeds the PA nothing. So the old
+  // `running()` said yes, `unlock()` returned true, the enable button went
+  // away, and the venue heard silence with nothing on screen to say why.
+  //
+  // What the browser DOES do is fire an `error` event on the context, which
+  // this file used to throw on the floor: fifteen of them showed up in the
+  // probe's console with no listener attached. That event, plus a clock that
+  // stops advancing, are the two signals a dead device actually gives.
+  let deviceFailed = false;
+  let failureReason: string | null = null;
+  let watchdog: ReturnType<typeof setInterval> | null = null;
+  let lastClock = -1;
   let rendering: Promise<void> | null = null;
   // Told whenever the context leaves or regains "running", so the host can
   // put the enable button back. See the armed-but-silent note on `running`.
@@ -1470,7 +1502,59 @@ export const createSoundBoard = (options?: {
   // returned TRUE from a silent board -- which also drew the heckler's name
   // over silence, the one thing the credit-what-reached-the-room rule in
   // TvBoard exists to prevent.
-  const running = () => !!ctx && ctx.state === "running";
+  const running = () =>
+    !!ctx && ctx.state === "running" && !deviceFailed;
+
+  // One way in to "the device is gone". Idempotent, because the error event
+  // and the clock watchdog can both notice the same death, and because a
+  // second report must not fire onState twice and flap the button.
+  const condemn = (reason: string) => {
+    if (deviceFailed) return;
+    deviceFailed = true;
+    failureReason = reason;
+    ready = false;
+    // Left loud on purpose: this is the line that tells us which of the two
+    // signals caught it when the board goes quiet in a venue.
+    console.error(`soundFx: audio device failed (${reason}) — rearming`);
+    onState?.(false);
+  };
+
+  // A RUNNING CONTEXT WHOSE CLOCK HAS STOPPED IS A SILENT ONE.
+  //
+  // `currentTime` only advances while the renderer is actually pulling
+  // samples, so two equal readings a few seconds apart, taken while the state
+  // still claims "running", mean the device stopped feeding it. This catches
+  // the deaths that never fire an error event. It is deliberately slow: it
+  // costs one property read every few seconds and must never be the thing
+  // that keeps a sleeping TV awake.
+  const startWatchdog = () => {
+    if (watchdog || typeof window === "undefined") return;
+    lastClock = -1;
+    watchdog = setInterval(() => {
+      if (!ctx || deviceFailed) return;
+      if (ctx.state !== "running") {
+        // Suspended is a legitimately frozen clock; revive() owns that case.
+        lastClock = -1;
+        return;
+      }
+      const now = ctx.currentTime;
+      if (lastClock >= 0 && now === lastClock) {
+        condemn("clock stalled");
+        return;
+      }
+      lastClock = now;
+    }, watchdogMs);
+    // Node's timers keep the process alive; a browser's do not and have no
+    // unref at all. Without this the test runner hangs on every board a test
+    // arms and does not explicitly close.
+    (watchdog as unknown as { unref?: () => void }).unref?.();
+  };
+
+  const stopWatchdog = () => {
+    if (watchdog) clearInterval(watchdog);
+    watchdog = null;
+    lastClock = -1;
+  };
 
   // Ask for it back. A context suspended by the environment can usually be
   // resumed without a fresh gesture, because user activation is sticky for
@@ -1478,7 +1562,10 @@ export const createSoundBoard = (options?: {
   // with nobody touching the laptop. When it cannot, `onState(false)` is what
   // puts the enable button back on the screen, which is the only route left.
   const revive = () => {
-    if (!ctx || reviving || ctx.state === "closed") return;
+    // A condemned context resumes perfectly happily and still makes no
+    // sound, so asking it again is pure spin. Only a replacement helps, and
+    // unlock() owns that.
+    if (!ctx || reviving || deviceFailed || ctx.state === "closed") return;
     reviving = true;
     ctx.resume().then(
       () => {
@@ -1507,11 +1594,26 @@ export const createSoundBoard = (options?: {
 
     try {
       // A context that has been closed can never resume, so a stale one is
-      // replaced rather than retried. Constructing one can also throw —
-      // browsers cap how many a page may hold — and that has to read as
-      // "not armed", not as an exception out of a click handler.
-      if (!ctx || ctx.state === "closed") {
+      // replaced rather than retried. Constructing one is wrapped anyway: it
+      // was long believed to throw once a page held too many, and the
+      // 2026-12-28 probe showed it does not (eighty built cleanly), but a
+      // throw out of a click handler must still read as "not armed".
+      if (!ctx || ctx.state === "closed" || deviceFailed) {
+        // A condemned context is thrown away exactly like a closed one. It
+        // will never make sound again, and nothing short of a new context
+        // gets the board back — which is why reloading the page used to be
+        // no help while closing the tab was.
+        if (deviceFailed && ctx) {
+          stopWatchdog();
+          ctx.close().catch(() => {});
+        }
+        deviceFailed = false;
+        failureReason = null;
         ctx = new AC();
+        // The browser's own death notice. Without this listener the event
+        // fires into an empty console and the board carries on claiming it
+        // is armed.
+        ctx.addEventListener("error", () => condemn("device error"));
         // The board is unattended by definition -- it is a screen on a wall
         // with a cable to the PA -- so it has to notice this itself rather
         // than wait to be prodded.
@@ -1560,6 +1662,7 @@ export const createSoundBoard = (options?: {
         }
       }
       ready = buffers.size > 0;
+      if (ready) startWatchdog();
       return ready;
     } catch (err) {
       console.error("soundFx unlock failed:", err);
@@ -1823,6 +1926,10 @@ export const createSoundBoard = (options?: {
     resetGovernor: governor.reset,
     // Reports what the room would actually hear, not what was true at arming.
     isReady: () => ready && running(),
+    // null when healthy; otherwise which signal caught the dead device. The
+    // board puts this on `data-sound` so a silent room can be diagnosed from
+    // outside the building instead of by asking Adrian what he can hear.
+    failure: () => failureReason,
     onStateChange: (fn) => {
       onState = fn;
       return () => {
@@ -1832,6 +1939,9 @@ export const createSoundBoard = (options?: {
     close: () => {
       ready = false;
       onState = null;
+      stopWatchdog();
+      deviceFailed = false;
+      failureReason = null;
       // Those sources die with the context and their `ended` never fires.
       voices.clear();
       activeBeds.clear();

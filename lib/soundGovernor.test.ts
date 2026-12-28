@@ -801,3 +801,219 @@ describe('a bed press during that bed extends it', () => {
   });
 
 });
+
+// A BOARD THAT REPORTS ITSELF ARMED AND MAKES NO SOUND.
+//
+// Adrian, 2026-12-28: "i cant be losing sound on the tv board. i reloaded in
+// place. got the sound button. clicked it. no sound."
+//
+// Measured against the live board the same day, and both results contradicted
+// what this engine assumed. `new AudioContext()` does NOT throw when the
+// device is exhausted — it built eighty — and a context whose audio device
+// has died does NOT move to "closed": it keeps reporting "running". So the
+// old health check, `state === "running"`, said yes to a dead board, and the
+// one signal the browser does give — an `error` event on the context — had no
+// listener on it at all.
+describe('a board whose audio device dies', () => {
+  const SAMPLE_RATE = 44100;
+
+  // Same shape as the bed harness above, with two additions: the clock is a
+  // field a test can freeze, and `emit` can fire the error event.
+  const armBoard = async (
+    fn: (
+      board: ReturnType<typeof createSoundBoard>,
+      ctx: { state: string; ticking: boolean; emit: (t: string) => void },
+      built: () => number
+    ) => Promise<void>,
+    opts?: { watchdogMs?: number }
+  ) => {
+    let contexts = 0;
+    const make = () => {
+      const listeners: Record<string, Array<() => void>> = {};
+      const data = new Float32Array(Math.round(0.6 * SAMPLE_RATE)).fill(0.3);
+      // A REAL CLOCK ADVANCES ON EVERY READ. The first cut of this test set
+      // currentTime once and the detector condemned it, correctly: two equal
+      // readings ARE a stall. `ticking` is how a test stops it on purpose.
+      const born = Date.now();
+      const ctx = {
+        state: 'running',
+        destination: {},
+        ticking: true,
+        frozenAt: 0,
+        get currentTime() {
+          if (!ctx.ticking) return ctx.frozenAt;
+          ctx.frozenAt = (Date.now() - born) / 1000;
+          return ctx.frozenAt;
+        },
+        addEventListener(type: string, fn: () => void) {
+          (listeners[type] ??= []).push(fn);
+        },
+        removeEventListener() {},
+        emit(type: string) {
+          for (const fn of listeners[type] ?? []) fn();
+        },
+        createGain: () => ({
+          gain: {
+            value: 1,
+            setValueAtTime() {},
+            linearRampToValueAtTime() {},
+            cancelScheduledValues() {},
+          },
+          connect: () => undefined,
+        }),
+        createBufferSource: () => ({
+          buffer: null,
+          onended: null,
+          connect: () => undefined,
+          start: () => undefined,
+          stop: () => undefined,
+          addEventListener: () => undefined,
+        }),
+        resume: async () => undefined,
+        close: async () => undefined,
+        decodeAudioData: async () => ({
+          duration: 0.6,
+          length: data.length,
+          sampleRate: SAMPLE_RATE,
+          numberOfChannels: 1,
+          getChannelData: () => data,
+        }),
+      };
+      return ctx;
+    };
+
+    let current = make();
+    const g = globalThis as Record<string, unknown>;
+    const saved = {
+      AudioContext: g.AudioContext,
+      OfflineAudioContext: g.OfflineAudioContext,
+      window: g.window,
+      fetch: g.fetch,
+      error: console.error,
+    };
+    g.AudioContext = function () {
+      contexts += 1;
+      // Every construction hands back a FRESH object, so a test can tell a
+      // replacement from a resume.
+      if (contexts > 1) current = make();
+      return current;
+    };
+    g.OfflineAudioContext = function () {
+      throw new Error('no synth under test');
+    };
+    g.window = g;
+    g.fetch = async () => ({ arrayBuffer: async () => new ArrayBuffer(8) });
+    console.error = () => undefined;
+    try {
+      const board = createSoundBoard({ watchdogMs: opts?.watchdogMs });
+      assert.equal(await board.unlock(), true, 'board failed to arm');
+      await fn(
+        board,
+        current as unknown as {
+          state: string;
+          ticking: boolean;
+          emit: (t: string) => void;
+        },
+        () => contexts
+      );
+      board.close();
+    } finally {
+      g.AudioContext = saved.AudioContext;
+      g.OfflineAudioContext = saved.OfflineAudioContext;
+      g.window = saved.window;
+      g.fetch = saved.fetch;
+      console.error = saved.error;
+    }
+  };
+
+  test("the browser's error event takes the board off air", async () => {
+    await armBoard(async (board, ctx) => {
+      assert.equal(board.isReady(), true, 'should start armed');
+      assert.equal(board.failure(), null);
+      // The context never leaves "running" — that is the whole point.
+      ctx.emit('error');
+      assert.equal(ctx.state, 'running', 'a dead device still says running');
+      assert.equal(board.isReady(), false, 'a dead device is not ready');
+      assert.equal(board.failure(), 'device error');
+    });
+  });
+
+  test('the host is told, so the button can come back', async () => {
+    await armBoard(async (board, ctx) => {
+      const told: boolean[] = [];
+      board.onStateChange((armed) => told.push(armed));
+      ctx.emit('error');
+      assert.deepEqual(told, [false], 'host was not told the sound died');
+    });
+  });
+
+  test('a second error does not flap the button', async () => {
+    await armBoard(async (board, ctx) => {
+      const told: boolean[] = [];
+      board.onStateChange((armed) => told.push(armed));
+      ctx.emit('error');
+      ctx.emit('error');
+      ctx.emit('error');
+      assert.deepEqual(told, [false], 'condemning twice reported twice');
+    });
+  });
+
+  test('nothing plays through a dead device', async () => {
+    await armBoard(async (board, ctx) => {
+      assert.equal(board.play('rain'), true, 'healthy board should play');
+      ctx.emit('error');
+      // And it must not claim it played, because TvBoard credits the fan who
+      // pressed it by whether this returned true.
+      assert.equal(board.play('rain'), false);
+      assert.equal(board.play('rain', { force: true }), false, 'force too');
+    });
+  });
+
+  test('a dead device is replaced, not resumed', async () => {
+    await armBoard(async (board, ctx, built) => {
+      assert.equal(built(), 1);
+      ctx.emit('error');
+      // THE BUG THIS FIXES: unlock() only replaced a context in state
+      // "closed", so a condemned one was resumed forever and the board never
+      // came back — which is why reloading the page did nothing while
+      // closing the tab did.
+      assert.equal(await board.unlock(), true, 'press did not recover it');
+      assert.equal(built(), 2, 'expected a fresh context, not a resume');
+      assert.equal(board.failure(), null, 'failure should clear on recovery');
+      assert.equal(board.isReady(), true);
+    });
+  });
+
+  test('a running context whose clock has stopped is caught', async () => {
+    await armBoard(
+      async (board, ctx) => {
+        assert.equal(board.isReady(), true);
+        // Several watchdog passes against a clock that is really moving.
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(board.isReady(), true, 'a ticking clock is healthy');
+        // Now stop it while the state still claims running. No error event
+        // fires in this case; the frozen clock is the only tell.
+        ctx.ticking = false;
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(ctx.state, 'running');
+        assert.equal(board.isReady(), false, 'stalled clock not caught');
+        assert.equal(board.failure(), 'clock stalled');
+      },
+      { watchdogMs: 5 }
+    );
+  });
+
+  test('a suspended context is not mistaken for a stalled one', async () => {
+    await armBoard(
+      async (board, ctx) => {
+        // A lid closing freezes currentTime legitimately. Condemning here
+        // would throw away a context that revive() can still get back.
+        ctx.state = 'suspended';
+        ctx.ticking = false;
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(board.failure(), null, 'suspended was condemned');
+      },
+      { watchdogMs: 5 }
+    );
+  });
+});

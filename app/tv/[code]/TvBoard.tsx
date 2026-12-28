@@ -662,7 +662,7 @@ const TvBoard: React.FC<TvBoardProps> = ({
   // A ref rather than the instance, so every `soundRef.current` read below
   // keeps its empty dependency array and `cue`/`audition` keep their
   // identity — see the note in SoundHost.
-  const { soundRef, soundReady, enableSound } = useSound();
+  const { soundRef, soundReady, soundFailure, enableSound } = useSound();
   // Surfaced for tests: a sound leaves no trace on the screen, so without this
   // the only way to check one fired is to listen to it.
   const fxSeqRef = useRef(0);
@@ -1174,7 +1174,15 @@ const TvBoard: React.FC<TvBoardProps> = ({
       data-songs={board.songs.map((x) => x.songId).join(",")}
       data-counts={showCounts ? "shown" : "hidden"}
       data-sound={
-        fxOn ? (soundReady ? (fxAllowed ? "armed" : "muted") : "locked") : "off"
+        fxOn
+          ? soundReady
+            ? fxAllowed
+              ? "armed"
+              : "muted"
+            : soundFailure
+              ? "failed"
+              : "locked"
+          : "off"
       }
       data-sound-last={lastFx}
       className="flex h-screen w-screen flex-row justify-start overflow-hidden bg-bg-dark text-white"
@@ -1901,7 +1909,12 @@ const TvBoard: React.FC<TvBoardProps> = ({
               onClick={enableSound}
               className="rounded-full bg-rose px-[1.2vw] py-[0.5vw] text-[clamp(0.55rem,0.95vw,1.2rem)] font-bold uppercase tracking-[0.15em] leading-none text-white focus:outline-none focus-visible:ring-[0.25vw] focus-visible:ring-lime"
             >
-              🔇 Press to enable sound
+              {/* A DEAD DEVICE IS NOT A MISSING GESTURE.
+                  Same button, because pressing it is the fix either way, but
+                  not the same words: "press to enable sound" on a board that
+                  was armed all night and went silent reads as a lie, and it
+                  sent the desk looking for a mute switch. */}
+              {soundFailure ? "🔇 Sound dropped — press to restart" : "🔇 Press to enable sound"}
             </button>
           )}
         </div>

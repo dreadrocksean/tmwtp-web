@@ -12,9 +12,9 @@
 // would silently miss.
 //
 // But a remount tore down the engine with it — the cleanup calls close(), and
-// it must, because browsers cap how many audio contexts a page may hold and
-// leaking one per swap is how the board went silent before. So the engine
-// moves UP, above the remount boundary, and the board borrows it.
+// it must, because each swap would otherwise abandon a live audio device and
+// re-decode every take. So the engine moves UP, above the remount boundary,
+// and the board borrows it.
 //
 // Fullscreen needs no such help: it is requested on document.documentElement,
 // which React never unmounts, so it survives a remount already. Only a real
@@ -46,6 +46,11 @@ interface SoundHostValue {
   // exactly as it was.
   soundRef: MutableRefObject<SoundBoard | null>;
   soundReady: boolean;
+  // null while healthy. Set when the engine condemns a dead audio device, so
+  // the board can say "the sound died" instead of "press to enable sound" —
+  // two states that looked identical on screen and sent the desk hunting for
+  // a gesture that was never the problem.
+  soundFailure: string | null;
   enableSound: () => void;
 }
 
@@ -62,6 +67,7 @@ export const useSound = (): SoundHostValue => {
 export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
   const soundRef = useRef<SoundBoard | null>(null);
   const [soundReady, setSoundReady] = useState(false);
+  const [soundFailure, setSoundFailure] = useState<string | null>(null);
 
   useEffect(() => {
     const sounds = createSoundBoard();
@@ -92,13 +98,17 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
     // the prods for the cases where the browser wants a page-level event
     // before it will resume.
     const unsubscribe = sounds.onStateChange((armed) => {
-      if (mounted) setSoundReady(armed);
+      if (!mounted) return;
+      setSoundReady(armed);
+      setSoundFailure(sounds.failure());
     });
     const rearm = () => {
       if (document.visibilityState !== "visible") return;
       sounds.unlock().then(
         (ok) => {
-          if (mounted) setSoundReady(ok);
+          if (!mounted) return;
+          setSoundReady(ok);
+          setSoundFailure(sounds.failure());
         },
         () => {
           if (mounted) setSoundReady(false);
@@ -115,11 +125,16 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
 
     // Hand the audio context back BEFORE the document goes away.
     //
-    // React's cleanup does not reliably run on a reload, and a browser caps
-    // how many audio contexts a page may hold. Leaking one per refresh is
-    // how the board reached that cap and stopped making any sound at all —
-    // and why refreshing never fixed it while closing the page did, since
-    // only tearing the tab down reclaimed them.
+    // React's cleanup does not reliably run on a reload, so the device is
+    // handed back here instead.
+    //
+    // This used to say the board hit a cap on how many contexts a page may
+    // hold. Measured on 2026-12-28 against the live board: it does not.
+    // `new AudioContext()` built eighty without complaining. What a tired
+    // audio device actually does is fire an `error` event and keep reporting
+    // "running", which lib/soundFx.ts now listens for. Handing the device
+    // back early is still the polite thing to do — it is just not the thing
+    // that was keeping the board silent.
     const release = () => sounds.close();
     window.addEventListener("pagehide", release);
 
@@ -143,9 +158,14 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
   const enableSound = useCallback(() => {
     const sounds = soundRef.current;
     if (!sounds) return;
+    // This is now the recovery as well as the arming. A condemned context is
+    // replaced inside unlock(), so pressing the button after a device failure
+    // builds a fresh one rather than resuming a corpse — which is what made
+    // reloading the page useless while closing the tab worked.
     sounds.unlock().then(
       (ok) => {
         setSoundReady(ok);
+        setSoundFailure(sounds.failure());
         // Immediate proof it works, and it doubles as the level-setting tone.
         if (ok) sounds.play("test", { force: true });
       },
@@ -154,8 +174,8 @@ export const SoundHost: React.FC<{ children: ReactNode }> = ({ children }) => {
   }, []);
 
   const value = useMemo(
-    () => ({ soundRef, soundReady, enableSound }),
-    [soundReady, enableSound]
+    () => ({ soundRef, soundReady, soundFailure, enableSound }),
+    [soundReady, soundFailure, enableSound]
   );
 
   return (
